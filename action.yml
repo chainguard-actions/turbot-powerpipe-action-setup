@@ -1,7 +1,7 @@
+---
 name: Setup Powerpipe
 description: >
   Install Powerpipe and add it to the PATH.
-
 author: Turbot
 branding:
   color: green
@@ -42,22 +42,29 @@ runs:
       run: |
         INSTALL_SCRIPT="$(mktemp)"
         curl -fsSL https://powerpipe.io/install/powerpipe.sh -o "$INSTALL_SCRIPT"
+        if [ ! -s "$INSTALL_SCRIPT" ]; then
+          echo "Failed to download Powerpipe install script" >&2
+          exit 1
+        fi
         if [[ -z "$POWERPIPE_VERSION" || "$POWERPIPE_VERSION" == "latest" ]]; then
           echo "Installing the latest version of Powerpipe"
-          sudo bash "$INSTALL_SCRIPT"
+          sudo /bin/sh "$INSTALL_SCRIPT"
         else
           echo "Installing Powerpipe version v$POWERPIPE_VERSION"
           sudo bash "$INSTALL_SCRIPT" "v$POWERPIPE_VERSION"
         fi
         rm -f "$INSTALL_SCRIPT"
         echo "Powerpipe installation is complete."
+
+
     - name: Verify Powerpipe Installation and Set Output
       shell: bash
       run: |
         # Running `powerpipe -v` to capture the version
         POWERPIPE_VERSION_INSTALLED=$(powerpipe -v)
         echo "Installed Powerpipe version: $POWERPIPE_VERSION_INSTALLED"
-
-        # Setting the action's output (sanitize to prevent newline injection)
+        
+        # Setting the action's output
         safe_version=$(printf '%s' "$POWERPIPE_VERSION_INSTALLED" | tr -d '\n\r')
         echo "powerpipe-version=$safe_version" >> "$GITHUB_OUTPUT"
+

@@ -4,7 +4,7 @@
 
 > This file was generated automatically by the hardening agent.
 
-**Policy SHA:** `d636be7e43ef829af6e853da6b3c7566db9f72fe`
+**Policy SHA:** `374911c4be584df24e6da57af2d990570ef0f859`
 
 **Test Policy SHA:** `843adf9e4b8f85d0c08b27b9d0b09dd094b54702`
 
@@ -16,44 +16,27 @@ Action **turbot--powerpipe-action-setup/v1.0.0** was hardened automatically. 6 f
 
 ### script-injection (severity: high)
 
-Rule (a) violation: The expression `${{ inputs.powerpipe-version }}` is interpolated directly inside a `run:` shell block. GitHub Actions expands this template expression before the shell executes, so an attacker-controlled value containing shell metacharacters (`;`, `|`, `$(...)`, etc.) is injected raw into the script. The offending line is: `POWERPIPE_VERSION="${{ inputs.powerpipe-version }}"`
+Rule (a): the 'Install Powerpipe' step puts an expression straight into its run: script: `POWERPIPE_VERSION="${{ inputs.powerpipe-version }}"`. The input is pasted into the script text before bash runs it, so a crafted value such as one containing `"; malicious; "` runs as shell commands. Fix: pass the input through `env: POWERPIPE_VERSION: ${{ inputs.powerpipe-version }}` and refer to it only as "$POWERPIPE_VERSION".
 
 Locations:
 
-- `action.yml:22`
+- `action.yml:24`
 
 ### unsafe-shell (severity: high)
 
-Remote script content is fetched and piped directly to `sudo bash` without first saving to a file for inspection: `curl -sL https://powerpipe.io/install/powerpipe.sh | sudo bash -s -- "v$POWERPIPE_VERSION"`. If the remote URL is compromised or the response is tampered with in transit, arbitrary code runs with elevated privileges.
+A remote script is run straight from a download with root rights: `sudo /bin/sh -c "$(curl -fsSL https://powerpipe.io/install/powerpipe.sh)"`. This works the same as curl | sh. Download the script to a file, check it (for example against a checksum), then run it as a separate step.
 
 Locations:
 
-- `action.yml:26`
+- `action.yml:27`
 
-### github-env-injection (severity: high)
+### unsafe-shell (severity: high)
 
-The output of an external binary (`powerpipe -v`) is written directly to `$GITHUB_OUTPUT` without sanitization. The value `$POWERPIPE_VERSION_INSTALLED` is not passed through `printf '%s' ... | tr -d '\n\r'` before the write, so a newline embedded in the version string could inject additional key=value pairs into the output file. Offending line: `echo "powerpipe-version=$POWERPIPE_VERSION_INSTALLED" >> $GITHUB_OUTPUT`
-
-Locations:
-
-- `action.yml:44`
-
-### unpinned-uses (severity: high)
-
-The workflow uses `actions/checkout@v4` — a mutable tag reference rather than a pinned 40-character commit SHA. A tag can be moved to point to a different (potentially malicious) commit, enabling a supply-chain attack. All `uses:` references should be pinned to a full SHA, e.g. `actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4`.
+A remote script is piped straight into a root shell: `curl -sL https://powerpipe.io/install/powerpipe.sh | sudo bash -s -- "v$POWERPIPE_VERSION"`. Download the script to a file, check it, then run it as a separate step.
 
 Locations:
 
-- `.github/workflows/test.yml:13`
-- `.github/workflows/test.yml:26`
-
-### missing-permissions (severity: medium)
-
-The workflow file has no top-level `permissions:` key, and neither job (`install-latest-powerpipe`, `install-powerpipe-version`) defines its own `permissions:` block. Without explicit permissions, the workflow inherits the repository default (typically `contents: write` for push triggers), granting broader access than necessary. A minimal `permissions: {}` or specific scopes should be declared.
-
-Locations:
-
-- `.github/workflows/test.yml:1`
+- `action.yml:30`
 
 ### static-inline-injection (severity: high)
 
@@ -63,13 +46,90 @@ Locations:
 
 - `action.yml:24`
 
+### github-env-injection (severity: high)
+
+Carried forward from this version's previous harden, which fixed it; fix it again unless the code no longer has the problem. The output of an external binary (`powerpipe -v`) is written directly to `$GITHUB_OUTPUT` without sanitization. The value `$POWERPIPE_VERSION_INSTALLED` is not passed through `printf '%s' ... | tr -d '\n\r'` before the write, so a newline embedded in the version string could inject additional key=value pairs into the output file. Offending line: `echo "powerpipe-version=$POWERPIPE_VERSION_INSTALLED" >> $GITHUB_OUTPUT`
+
+Locations:
+
+- `action.yml:44`
+
+### prior-fix (severity: high)
+
+Carried forward from this version's previous harden, which fixed it; fix it again unless the code no longer has the problem. The previous harden changed action.yml without recording a finding for it, and this analysis reported nothing there. Re-apply its security changes unless the code no longer needs them. The previous patch:
+```diff
+diff --git a/action.yml b/action.yml
+index de50d1e..70b2a04 100644
+--- a/action.yml
++++ b/action.yml
+@@ -1,7 +1,7 @@
+----
+ name: Setup Powerpipe
+ description: >
+   Install Powerpipe and add it to the PATH.
++
+ author: Turbot
+ branding:
+   color: green
+@@ -18,27 +18,46 @@ outputs:
+ runs:
+   using: 'composite'
+   steps:
+     - name: Install Powerpipe
+       shell: bash
++      env:
++        POWERPIPE_VERSION: ${{ inputs.powerpipe-version }}
+       run: |
+-        POWERPIPE_VERSION="${{ inputs.powerpipe-version }}"
++        INSTALL_SCRIPT="$(mktemp)"
++        curl -fsSL https://powerpipe.io/install/powerpipe.sh -o "$INSTALL_SCRIPT"
+         if [[ -z "$POWERPIPE_VERSION" || "$POWERPIPE_VERSION" == "latest" ]]; then
+           echo "Installing the latest version of Powerpipe"
+-          sudo /bin/sh -c "$(curl -fsSL https://powerpipe.io/install/powerpipe.sh)"
++          sudo bash "$INSTALL_SCRIPT"
+         else
+           echo "Installing Powerpipe version v$POWERPIPE_VERSION"
+-          curl -sL https://powerpipe.io/install/powerpipe.sh | sudo bash -s -- "v$POWERPIPE_VERSION"
++          sudo bash "$INSTALL_SCRIPT" "v$POWERPIPE_VERSION"
+         fi
++        rm -f "$INSTALL_SCRIPT"
+         echo "Powerpipe installation is complete."
+-
+-
+     - name: Verify Powerpipe Installation and Set Output
+       shell: bash
+       run: |
+         # Running `powerpipe -v` to capture the version
+         POWERPIPE_VERSION_INSTALLED=$(powerpipe -v)
+         echo "Installed Powerpipe version: $POWERPIPE_VERSION_INSTALLED"
+-        
+-        # Setting the action's output
+-        echo "powerpipe-version=$POWERPIPE_VERSION_INSTALLED" >> $GITHUB_OUTPUT
+ 
++        # Setting the action's output (sanitize to prevent newline injection)
++        safe_version=$(printf '%s' "$POWERPIPE_VERSION_INSTALLED" | tr -d '\n\r')
++        echo "powerpipe-version=$safe_version" >> "$GITHUB_OUTPUT"
+
+```
+
+Locations:
+
+- `action.yml`
+
 ## Iteration Notes
 
 ### Iteration 1
 
-**Fixes applied:** script-injection, static-inline-injection, unsafe-shell, github-env-injection, unpinned-uses, missing-permissions
+**Fixes applied:** script-injection, static-inline-injection, unsafe-shell, github-env-injection, prior-fix
 
 **Notes:**
 
-Fixed action.yml: (1) Moved ${{ inputs.powerpipe-version }} to env: block to prevent script injection. (2) Replaced both curl-pipe-to-shell patterns with download-then-execute: curl saves to a mktemp file, then sudo bash runs the file directly (dropping the '--' from the piped form per rules, passing version as $1). (3) Sanitized powerpipe version output with printf | tr -d '\n\r' before writing to $GITHUB_OUTPUT, and quoted $GITHUB_OUTPUT. Fixed .github/workflows/test.yml: (4) Pinned both actions/checkout@v4 references to full SHA 11d5960a326750d5838078e36cf38b85af677262 # v4. (5) Added top-level permissions: {} to restrict default token permissions.
+I fixed all findings in hardened/action/action.yml. Nothing has been run or tested.
+
+- **Script injection:** inputs.powerpipe-version now reaches the script through the step's env: block as POWERPIPE_VERSION, instead of being pasted into the script text.
+- **Unsafe shell:** the powerpipe.io install script is now downloaded to a temp file with curl -fsSL, the step stops if the file is empty, and the file is then run directly. For "latest" it runs as `sudo /bin/sh "$INSTALL_SCRIPT"` (upstream also used /bin/sh). For a pinned version it runs as `sudo bash "$INSTALL_SCRIPT" "v$POWERPIPE_VERSION"`, with the `-s --` from the pipe form dropped so the script gets the version as $1. The temp file is deleted afterwards. The only check is that the file is non-empty. There is no checksum check, because powerpipe.io doesn't provide a stable hash for this script.
+- **Output injection:** newlines are now stripped from the output of `powerpipe -v` before it is written to $GITHUB_OUTPUT, and $GITHUB_OUTPUT is quoted.
+- **Prior fix:** the earlier harden's changes are back in place. One small difference: it ran the "latest" install with bash, and I kept upstream's /bin/sh.
+
+One thing I didn't change: the action's powerpipe-version output is declared with `value: ""`, so as far as I can tell callers will always get an empty value even though the step writes the version to $GITHUB_OUTPUT. That's how upstream ships it.
 
